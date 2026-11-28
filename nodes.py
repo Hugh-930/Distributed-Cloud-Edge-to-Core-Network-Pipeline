@@ -1,5 +1,5 @@
 """
-Implementation of the base queueing node and the upstream subsystem for the Multi-Tier Edge-to-Cloud Processing Network Pipeline.
+Packet, Event, and node classes for the edge-to-cloud pipeline simulation.
 """
 
 from dataclasses import dataclass, field
@@ -10,34 +10,27 @@ SEED = 3
 
 @dataclass
 class Packet:
-    """
-    Represents a single network packet flowing through the edge-to-cloud pipeline.
-    Tracks arrival and service timestamps for end-to-end latency
-    """
+    """A packet moving through the network."""
     packet_id: int
     current_node_id: int
-    system_arrival_time: float # used for latency calculations from end to end
-    node_arrival_time: float = 0.0 # used for latency calculations at each node
-    node_service_start_time: float = 0.0 # used for queue waiting time calculations at each node
-    is_suspect: bool = False  # Flag to indicate the packet failed inspection at Node 2 
+    system_arrival_time: float 
+    node_arrival_time: float = 0.0 
+    node_service_start_time: float = 0.0 
+    is_suspect: bool = False 
+    next_node_id: Optional[int] = None
+    block_start_time: float = 0.0
 
 
 @dataclass(order=True)
 class Event:
-    """
-    Represents a discrete event in the simulation (either an arrival or departure).
-    Events are ordered by timestamp and sequence_id for deterministic processing.
-    """
+    """An ARRIVAL or DEPARTURE event, ordered by time then sequence_id."""
     timestamp: float
     sequence_id: int
     event_type: str = field(compare=False)  # ARRIVAL or DEPARTURE
     packet: object = field(compare=False)
 
 class BaseNode:
-    """
-    Base class for all network processing nodes.
-    Handles FIFO queueing, server utilization tracking, and time-average area integrals.
-    """
+    """Base node: FIFO queue, servers, and stats accumulators."""
 
     def __init__(
         self,
@@ -54,47 +47,49 @@ class BaseNode:
         self.num_servers = num_servers
         self.completed_packets = completed_packets
         self.rng = rng if rng is not None else np.random.default_rng(seed=SEED+node_id*100)
-        self.capacity = capacity  # Finite buffer limit K (inf for unbounded queues)
-        self.latencies = [] # List to store latencies for statistical analysis
-        self.queue_wait_times = [] # List to store waiting times in queue for statistical analysis
-        self.upstream_nodes = upstream_nodes if upstream_nodes is not None else [] # List of upstream node IDs for FEL updates when the buffer is full
+        self.capacity = capacity 
+        self.latencies = [] 
+        self.queue_wait_times = [] 
+        self.upstream_nodes = upstream_nodes if upstream_nodes is not None else [] # nodes that can be blocked by this one
 
-        # Dynamic state variables
+        # State
         self.busy_servers: int = 0
-        self.blocked_servers: int = 0  # Used when downstream finite buffer is full
+        self.blocked_servers: int = 0  # servers holding a packet for a full downstream node
         self.queue: List[Packet] = []
 
-        # Statistical accumulators (reset after warm-up period)
+        self.blocked_packets: List[Packet] = []  # upstream packets waiting to enter
+        self.transfer_attempts: int = 0
+        self.blocked_attempts: int = 0
+        self.blocked_times: List[float] = []
+        self.area_blocked_servers: float = 0.0
+
         self.area_num_in_queue: float = 0.0
         self.area_num_in_system: float = 0.0
         self.area_busy_servers: float = 0.0
 
     @property
     def num_in_system(self) -> int:
-        return len(self.queue) + self.busy_servers
+        return len(self.queue) + self.busy_servers + self.blocked_servers
 
     def has_free_server(self) -> bool:
-        return self.busy_servers < self.num_servers
+        return self.busy_servers + self.blocked_servers < self.num_servers
 
     def is_full(self) -> bool:
         return self.num_in_system >= self.capacity
 
     def sample_service_time(self) -> float:
-        """Generates a random service duration in milliseconds. Overridden by subclasses."""    
+        """Service time in ms. Set by each node."""
         raise NotImplementedError("Subclasses must implement sample_service_time().")
 
     def select_next_node(self, packet: Packet) -> int:
-        """Determines the downstream node ID after service completion. Overridden by subclasses."""
+        """Next node ID. Set by each node."""
         raise NotImplementedError("Subclasses must implement select_next_node().")
 
 
 class Node1(BaseNode):
     """
-    Node 1: Ingress Edge Router (G/G/s Queue)
-    - Arrivals: Non-Stationary / Non-Homogeneous Poisson Process (NSPP/NHPP) 
-    - Servers: s1 = 3 hardware ingress interfaces.
-    - Service Time: Log-Normal distribution (mean = 4.0 ms, std = 1.2 ms).
-    - Routing: 100% of parsed packets proceed to Node 2 (DPI & Firewall).
+    Node 1: Ingress Edge Router (G/G/3)
+    Arrivals: NHPP. Service: Log-Normal (mean 4.0, std 1.2 ms). Next: Node 2.
     """
 
     def __init__(
@@ -110,22 +105,19 @@ class Node1(BaseNode):
         self.std_ms = std_ms
         self.arrival_rng = arrival_rng if arrival_rng is not None else np.random.default_rng(seed=SEED+1)
 
-        # Convert log-normal mean (4.0 ms) and std (1.2 ms) to normal parameters (mu_N, sigma_N)
+        # Convert mean/std to the underlying normal's parameters
         variance = self.std_ms ** 2
         self.sigma_normal = float(np.sqrt(np.log(1.0 + variance / (self.mean_ms ** 2))))
         self.mu_normal = float(np.log(self.mean_ms) - 0.5 * (self.sigma_normal ** 2))
 
-        
+
         self.base_arrival_rate = 0.65
         self.spike_amplitude = 0.15
-        self.period_ms = 24000.0  # 1 cycle = 24 seconds
+        self.period_ms = 24000.0  # 24 s cycle
         self.lambda_max = self.base_arrival_rate + self.spike_amplitude
 
     def sample_arrival_time(self, current_time_ms: float) -> float:
-        """
-        calculate the arrival rate and generate the next arrival time using  
-        Lewis-Shedler Thinning Algorithm for Non-Homogeneous Poisson Processes (NHPP).
-        """
+        """Next arrival time via thinning (NHPP)."""
         t = current_time_ms
         while True:
 
@@ -140,22 +132,17 @@ class Node1(BaseNode):
                 return t
 
     def sample_service_time(self) -> float:
-        """Samples packet parsing time from Log-Normal(mean=4.0 ms, std=1.2 ms)."""
         service_time = self.rng.lognormal(mean=self.mu_normal, sigma=self.sigma_normal)
-        return float(service_time)  
+        return float(service_time)
 
     def select_next_node(self, packet: Packet) -> int:
-        """All packets from Node 1 are forwarded to Node 2 (Deep Packet Inspection)."""
         return 2
 
 
 class Node2(BaseNode):
     """
-    Node 2: Deep Packet Inspection (DPI) & Firewall (M/M/s Queue)
-    - Servers: s2 = 2 dedicated inspection cores.
-    - Service Time: Exponential distribution (lambda_service = 0.5 packets/ms per core -> mean = 2.0 ms).
-    - Routing: 90% clean packets -> Node 3 (Central Load Balancer);
-               10% suspect packets -> Node 6 (Security Quarantine).
+    Node 2: DPI & Firewall (M/M/2)
+    Service: Exponential (rate 0.5/ms, mean 2 ms). Next: Node 3 (90%) or Node 6 (10%).
     """
 
     def __init__(
@@ -187,20 +174,8 @@ class Node2(BaseNode):
 
 class Node3(BaseNode):
     """
-    Node 3: Central Load Balancer (M/G/s/K Finite-Buffer Queue)
-    - Buffer Capacity: K = 15 packets. Upstream nodes: 2,6
-    - Servers: s3 = 4 distribution threads.
-    - Service Time: Triangular distribution (min=1.0, mode=2.0, max=4.0 ms).
-    - f(x):
-        f(x) = 2/3(x - 1) for 1 <= x <= 2
-        f(x) = 2/3(4 - x) for 2 < x
-    - F(x):
-        F(x) = 1/3(x - 1)^2 for 1 <= x <= 2
-        F(x) = 1 - 1/3(4 - x)^2 for 2 < x <= 4
-    - X = 1 + sqrt(3u) for 0 <= u <= 1/3
-    - X = 4 - sqrt(3(1 - u)) for 1/3 < u <= 1
-    - Routing: 60% -> Node 4 (Cluster A)
-               40% -> Node 5 (Cluster B).
+    Node 3: Central Load Balancer (M/G/4/15)
+    Service: Triangular (1, 2, 4 ms), inverse transform. Next: Node 4 (60%) or Node 5 (40%).
     """
 
     def __init__(
@@ -213,7 +188,7 @@ class Node3(BaseNode):
         cluster_a_prob: float = 0.60,
         rng: Optional[np.random.Generator] = None,
         routing_rng: Optional[np.random.Generator] = None,
-        upstream_nodes: Optional[List[int]] = [2, 6]
+        upstream_nodes: Optional[List[int]] = [2]
     ):
         super().__init__(
             node_id=3,
@@ -246,10 +221,8 @@ class Node3(BaseNode):
 
 class Node4(BaseNode):
     """
-    Node 4: Cluster A (G/G/s Queue)
-    - Servers: s4 = 5  CPU worker threads.
-    - Service Time: Weibull distribution (α = 1.5,β = 6.0 ms).
-    - Routing: 100% -> Node 7 (Database Ingestion).;
+    Node 4: Cluster A (G/G/5)
+    Service: Weibull (shape 1.5, scale 6 ms). Next: Node 7.
     """
 
     def __init__(
@@ -270,14 +243,12 @@ class Node4(BaseNode):
         return float(self.service_scale * (-np.log(1.0 - u)) ** (1.0 / self.service_shape))
 
     def select_next_node(self, packet: Packet) -> int:
-        return 7 
+        return 7
 
 class Node5(BaseNode):
     """
-    Node 5: Cluster B (G/G/s Queue)
-    - Servers: s5 = 3 GPU execution units
-    - Service Time: Erlang-k distribution (k = 3,µ = 8.0 ms).
-    - Routing: 100% -> Node 7 (Database Ingestion).
+    Node 5: Cluster B (G/G/3)
+    Service: Erlang (k = 3, mean 8 ms). Next: Node 7.
     """
 
     def __init__(
@@ -305,10 +276,8 @@ class Node5(BaseNode):
 
 class Node6(BaseNode):
     """
-    Node 6:  Security Quarantine & Threat Analysis (M/G/1 Queue)
-    - Servers:  s6 = 1 specialized threat-sandbox thread
-    - Service Time: Gamma distribution (α = 2.0,β = 5.0 ms)
-    - Routing: 100% -> Node 7 (Database Ingestion).
+    Node 6: Security Quarantine (M/G/1)
+    Service: Gamma (shape 2, scale 5 ms). Next: Node 7.
     """
 
     def __init__(
@@ -327,7 +296,7 @@ class Node6(BaseNode):
     def sample_service_time(self) -> float:
         u1 = self.rng.uniform(0.0, 1.0)
         u2 = self.rng.uniform(0.0, 1.0)
-        
+
         return float(-self.service_scale*(np.log(1-u1)+np.log(1-u2)))
 
     def select_next_node(self, packet: Packet) -> int:
@@ -335,10 +304,8 @@ class Node6(BaseNode):
 
 class Node7(BaseNode):
     """
-    Node 7: Database Ingestion Layer (G/G/s Queue)
-    - Servers:  s7 = 4 I/O write workers
-    - Service Time:  Uniform distribution (a = 2.0 ms,b = 5.0 ms)
-    - Routing: 100% -> Node 8 (Sink)
+    Node 7: Database Ingestion (G/G/4)
+    Service: Uniform (2, 5 ms). Next: Node 8.
     """
 
     def __init__(
@@ -361,9 +328,7 @@ class Node7(BaseNode):
         return 8
 
 class Node8(BaseNode):
-    """
-    Node 8 : Sink
-    """
+    """Node 8: Sink."""
 
     def __init__(self):
         super().__init__(node_id=8, name="Node 8 : Sink", num_servers=0)
