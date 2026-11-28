@@ -1,5 +1,5 @@
 import heapq
-from typing import List 
+from typing import List
 import numpy as np
 from nodes import Packet, Event, Node1, Node2, Node3, Node4, Node5, Node6, Node7, Node8
 
@@ -29,7 +29,7 @@ class SimulationEngine:
         self.time_since_last_event = 0.0
 
     def schedule_event(self, timestamp: float, event_type: str, packet: Packet):
-        """Schedules a new event in the simulation."""
+        """Adds an event to the event list."""
         self.event_sequence_counter += 1
         ev = Event(
             timestamp=timestamp,
@@ -37,20 +37,18 @@ class SimulationEngine:
             event_type=event_type,
             packet=packet,
         )
-        # Use a heap to get the next event
         heapq.heappush(self.event_list, ev)
 
     def run(self):
-        """Runs the simulation until the specified duration is reached."""
+        """Processes events in time order until sim_duration."""
         first_arr = self.nodes[1].sample_arrival_time(self.sim_time)
         self.packet_id_counter += 1
         init_pkt = Packet(self.packet_id_counter, 1, first_arr, first_arr)
         self.schedule_event(first_arr, "ARRIVAL", init_pkt)
 
         while self.event_list:
-            # Get the next event from the event list
-            ev = heapq.heappop(self.event_list)
-            
+            ev = heapq.heappop(self.event_list)  # earliest event
+
             if ev.timestamp > self.sim_duration:
                 break
 
@@ -66,19 +64,18 @@ class SimulationEngine:
 
 
     def update_blocked_servers(self, upstream_nodes: List[int]):
-        """Updates the FEL for upstream nodes when a downstream node is full."""
+        """Blocks upstream servers when this node is full. (Not implemented yet.)"""
         for node_id in upstream_nodes:
             if node_id in self.nodes:
                 pass
 
     def handle_arrival(self, packet: Packet):
-        """Handles an arrival event for a packet. 
-        Schedules the next arrival and either starts service or queues the packet."""
+        """Starts service if a server is free, else queues the packet."""
 
         node_id = packet.current_node_id
         node = self.nodes[node_id]
 
-        # schedule the next arrival only for Node 1
+        # Node 1 only: schedule the next external arrival
         if node_id == 1 and self.packet_id_counter < self.max_packets:
             self.packet_id_counter += 1
             next_arr = node.sample_arrival_time(self.sim_time)
@@ -93,11 +90,12 @@ class SimulationEngine:
         else:
             node.queue.append(packet)
 
-        # If the buffer is full, update the upstream nodes' FEL
+        # Node full: block upstream
         if node.num_in_system >= node.capacity:
             self.update_blocked_servers(node.upstream_nodes)
 
     def handle_departure(self, packet: Packet):
+        """Records stats, sends the packet on, and frees the server."""
         node_id = packet.current_node_id
         node = self.nodes[node_id]
         node.completed_packets += 1
@@ -108,13 +106,13 @@ class SimulationEngine:
         node.queue_wait_times.append(time_in_queue)
 
         if node_id < self.max_nodes:
-            # Move the packet to the next node, update its info
+            # Send to the next node
             packet.node_arrival_time = self.sim_time
-            packet.current_node_id = node.select_next_node(packet)  # Move to the next node
+            packet.current_node_id = node.select_next_node(packet)
             packet.node_arrival_time = self.sim_time
             self.handle_arrival(packet)
         else:
-            # Packet has completed processing through all nodes
+            # Leaves the network
             pass
 
         if node.queue:
@@ -126,33 +124,30 @@ class SimulationEngine:
             node.busy_servers -= 1
 
     def update_stats(self):
-        """Updates time-average statistics for the node based on the current simulation time."""
+        """Adds the time since the last event to each node's areas."""
 
         self.time_since_last_event = self.sim_time - self.time_last_event
         self.time_last_event = self.sim_time
 
         if self.time_since_last_event <= 0:
-            return  # No time has passed since the last event, so no need to update stats
-        
+            return
+
         for node in self.nodes.values():
-            # Update area under the number-in-queue variable
             num_in_queue = len(node.queue)
             node.area_num_in_queue += num_in_queue * self.time_since_last_event
 
-            # Update area under the number-in-system variable
             num_in_system = node.num_in_system
             node.area_num_in_system += num_in_system * self.time_since_last_event
 
-            # Update area under the busy servers variable
             node.area_busy_servers += node.busy_servers * self.time_since_last_event
 
     def print_report(self):
-        """Prints a summary report of the simulation results."""
+        """Prints per-node results."""
         print("\nSimulation Report:")
         for node_id, node in self.nodes.items():
-            avg_queue_waiting_time = np.mean(node.queue_wait_times) if len(node.queue_wait_times)>0 else 0.0 # W_q
-            avg_time_in_system = np.mean(node.latencies) if len(node.latencies)>0 else 0.0# W
-            avg_num_in_queue = node.area_num_in_queue / self.sim_time # L_q
+            avg_queue_waiting_time = np.mean(node.queue_wait_times) if len(node.queue_wait_times)>0 else 0.0 # Wq
+            avg_time_in_system = np.mean(node.latencies) if len(node.latencies)>0 else 0.0 # W
+            avg_num_in_queue = node.area_num_in_queue / self.sim_time # Lq
             avg_num_in_system = node.area_num_in_system / self.sim_time # L
             throughput = node.completed_packets / self.sim_time # lambda
             avg_busy_servers = node.area_busy_servers / self.sim_time
@@ -169,8 +164,8 @@ class SimulationEngine:
             print(f"  Server Utilization: {server_utilization:.4f}")
 
 if __name__ == "__main__":
-    sim_duration = 10000.0  # Simulation duration in milliseconds
-    max_packets = None  # Maximum number of packets to process
-    max_nodes = len(nodes_dict)  # Maximum number of nodes for testing purposes
+    sim_duration = 10000.0  # ms
+    max_packets = None  # None = no limit
+    max_nodes = len(nodes_dict)  # last node to forward to
     sim_engine = SimulationEngine(nodes_dict, sim_duration = sim_duration, max_packets = max_packets, max_nodes = max_nodes)
     sim_engine.run()
