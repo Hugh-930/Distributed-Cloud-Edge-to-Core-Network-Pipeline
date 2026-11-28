@@ -13,10 +13,12 @@ class Packet:
     """A packet moving through the network."""
     packet_id: int
     current_node_id: int
-    system_arrival_time: float # entered the network (end-to-end latency)
-    node_arrival_time: float = 0.0 # entered the current node
-    node_service_start_time: float = 0.0 # started service at the current node
-    is_suspect: bool = False  # failed inspection at Node 2
+    system_arrival_time: float 
+    node_arrival_time: float = 0.0 
+    node_service_start_time: float = 0.0 
+    is_suspect: bool = False 
+    next_node_id: Optional[int] = None
+    block_start_time: float = 0.0
 
 
 @dataclass(order=True)
@@ -45,9 +47,9 @@ class BaseNode:
         self.num_servers = num_servers
         self.completed_packets = completed_packets
         self.rng = rng if rng is not None else np.random.default_rng(seed=SEED+node_id*100)
-        self.capacity = capacity  # max packets in node (K)
-        self.latencies = [] # time in node per packet
-        self.queue_wait_times = [] # queue wait per packet
+        self.capacity = capacity 
+        self.latencies = [] 
+        self.queue_wait_times = [] 
         self.upstream_nodes = upstream_nodes if upstream_nodes is not None else [] # nodes that can be blocked by this one
 
         # State
@@ -55,17 +57,22 @@ class BaseNode:
         self.blocked_servers: int = 0  # servers holding a packet for a full downstream node
         self.queue: List[Packet] = []
 
-        # Time-weighted areas (reset after warm-up)
+        self.blocked_packets: List[Packet] = []  # upstream packets waiting to enter
+        self.transfer_attempts: int = 0
+        self.blocked_attempts: int = 0
+        self.blocked_times: List[float] = []
+        self.area_blocked_servers: float = 0.0
+
         self.area_num_in_queue: float = 0.0
         self.area_num_in_system: float = 0.0
         self.area_busy_servers: float = 0.0
 
     @property
     def num_in_system(self) -> int:
-        return len(self.queue) + self.busy_servers
+        return len(self.queue) + self.busy_servers + self.blocked_servers
 
     def has_free_server(self) -> bool:
-        return self.busy_servers < self.num_servers
+        return self.busy_servers + self.blocked_servers < self.num_servers
 
     def is_full(self) -> bool:
         return self.num_in_system >= self.capacity
@@ -181,7 +188,7 @@ class Node3(BaseNode):
         cluster_a_prob: float = 0.60,
         rng: Optional[np.random.Generator] = None,
         routing_rng: Optional[np.random.Generator] = None,
-        upstream_nodes: Optional[List[int]] = [2, 6]
+        upstream_nodes: Optional[List[int]] = [2]
     ):
         super().__init__(
             node_id=3,

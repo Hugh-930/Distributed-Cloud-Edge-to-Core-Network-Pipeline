@@ -63,24 +63,17 @@ class SimulationEngine:
         self.print_report()
 
 
-    def update_blocked_servers(self, upstream_nodes: List[int]):
-        """Blocks upstream servers when this node is full. (Not implemented yet.)"""
-        for node_id in upstream_nodes:
-            if node_id in self.nodes:
-                pass
-
     def handle_arrival(self, packet: Packet):
-        """Starts service if a server is free, else queues the packet."""
-
         node_id = packet.current_node_id
         node = self.nodes[node_id]
 
-        # Node 1 only: schedule the next external arrival
         if node_id == 1 and self.packet_id_counter < self.max_packets:
             self.packet_id_counter += 1
             next_arr = node.sample_arrival_time(self.sim_time)
             next_pkt = Packet(self.packet_id_counter, node_id, next_arr, next_arr)
             self.schedule_event(next_arr, "ARRIVAL", next_pkt)
+
+        assert node.num_in_system < node.capacity, f"Node {node_id} over capacity"
 
         if node.has_free_server():
             node.busy_servers += 1
@@ -90,38 +83,60 @@ class SimulationEngine:
         else:
             node.queue.append(packet)
 
-        # Node full: block upstream
-        if node.num_in_system >= node.capacity:
-            self.update_blocked_servers(node.upstream_nodes)
-
     def handle_departure(self, packet: Packet):
-        """Records stats, sends the packet on, and frees the server."""
         node_id = packet.current_node_id
         node = self.nodes[node_id]
+        node.busy_servers -= 1
+
+        if node_id >= self.max_nodes:
+            self.finish_at_node(packet, node)
+            self.start_next_in_queue(node)
+            self.release_blocked(node)
+            return
+
+        next_id = node.select_next_node(packet)
+        next_node = self.nodes[next_id]
+        next_node.transfer_attempts += 1
+
+        if next_node.is_full():  # server holds the packet
+            node.blocked_servers += 1
+            packet.next_node_id = next_id
+            packet.block_start_time = self.sim_time
+            next_node.blocked_attempts += 1
+            next_node.blocked_packets.append(packet)
+            return
+
+        self.move_packet(packet, node, next_id)
+        self.start_next_in_queue(node)
+        self.release_blocked(node)
+
+    def finish_at_node(self, packet: Packet, node):
         node.completed_packets += 1
+        node.latencies.append(self.sim_time - packet.node_arrival_time)  # includes blocked time
+        node.queue_wait_times.append(packet.node_service_start_time - packet.node_arrival_time)
 
-        latency = self.sim_time - packet.node_arrival_time
-        node.latencies.append(latency)
-        time_in_queue = packet.node_service_start_time - packet.node_arrival_time
-        node.queue_wait_times.append(time_in_queue)
+    def move_packet(self, packet: Packet, from_node, next_id: int):
+        self.finish_at_node(packet, from_node)
+        packet.current_node_id = next_id
+        packet.node_arrival_time = self.sim_time
+        self.handle_arrival(packet)
 
-        if node_id < self.max_nodes:
-            # Send to the next node
-            packet.node_arrival_time = self.sim_time
-            packet.current_node_id = node.select_next_node(packet)
-            packet.node_arrival_time = self.sim_time
-            self.handle_arrival(packet)
-        else:
-            # Leaves the network
-            pass
-
+    def start_next_in_queue(self, node):
         if node.queue:
             next_pkt = node.queue.pop(0)
+            node.busy_servers += 1
             next_pkt.node_service_start_time = self.sim_time
-            serv_time = node.sample_service_time()
-            self.schedule_event(self.sim_time + serv_time, "DEPARTURE", next_pkt)
-        else:
-            node.busy_servers -= 1
+            self.schedule_event(self.sim_time + node.sample_service_time(), "DEPARTURE", next_pkt)
+
+    def release_blocked(self, downstream):
+        while downstream.blocked_packets and not downstream.is_full():
+            pkt = downstream.blocked_packets.pop(0)
+            upstream = self.nodes[pkt.current_node_id]
+            upstream.blocked_servers -= 1
+            upstream.blocked_times.append(self.sim_time - pkt.block_start_time)
+            self.move_packet(pkt, upstream, pkt.next_node_id)
+            self.start_next_in_queue(upstream)
+            self.release_blocked(upstream)
 
     def update_stats(self):
         """Adds the time since the last event to each node's areas."""
@@ -140,6 +155,7 @@ class SimulationEngine:
             node.area_num_in_system += num_in_system * self.time_since_last_event
 
             node.area_busy_servers += node.busy_servers * self.time_since_last_event
+            node.area_blocked_servers += node.blocked_servers * self.time_since_last_event
 
     def print_report(self):
         """Prints per-node results."""
@@ -162,6 +178,11 @@ class SimulationEngine:
             print(f"  Throughput: {throughput:.4f}")
             print(f"  Average Active Servers: {avg_busy_servers:.4f}")
             print(f"  Server Utilization: {server_utilization:.4f}")
+            avg_blocked = node.area_blocked_servers / self.sim_time
+            print(f"  Average Blocked Servers: {avg_blocked:.4f}")
+            if node.capacity != float("inf") and node.transfer_attempts > 0:
+                p_block = node.blocked_attempts / node.transfer_attempts
+                print(f"  Blocking Probability: {p_block:.4f}")
 
 if __name__ == "__main__":
     sim_duration = 10000.0  # ms
