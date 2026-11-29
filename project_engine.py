@@ -3,20 +3,23 @@ from typing import List
 import numpy as np
 from nodes import Packet, Event, Node1, Node2, Node3, Node4, Node5, Node6, Node7, Node8
 
+def make_nodes(seed, **node1_args):
+    """Fresh nodes with independent random streams from one seed."""
+    r = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(10)]
+    return {
+        1: Node1(rng=r[0], arrival_rng=r[1], **node1_args),
+        2: Node2(rng=r[2], routing_rng=r[3]),
+        3: Node3(rng=r[4], routing_rng=r[5]),
+        4: Node4(rng=r[6]),
+        5: Node5(rng=r[7]),
+        6: Node6(rng=r[8]),
+        7: Node7(rng=r[9]),
+        8: Node8(),
+    }
 
-nodes_dict = {
-    1: Node1(),
-    2: Node2(),
-    3: Node3(),
-    4: Node4(),
-    5: Node5(),
-    6: Node6(),
-    7: Node7(),
-    8: Node8(),
-}
 
 class SimulationEngine:
-    def __init__(self, nodes_dict, sim_duration=None, max_packets=None, max_nodes=None):
+    def __init__(self, nodes_dict, sim_duration=None, max_packets=None, max_nodes=None, warmup=0.0):
         self.nodes = nodes_dict
         self.sim_duration = sim_duration if sim_duration is not None else float('inf')
         self.max_packets = max_packets if max_packets is not None else float('inf')
@@ -27,6 +30,10 @@ class SimulationEngine:
         self.event_sequence_counter = 0
         self.time_last_event = 0.0
         self.time_since_last_event = 0.0
+        self.e2e_latencies = []
+        self.completion_times = []  
+        self.warmup = warmup
+        self.stats_start = 0.0              
 
     def schedule_event(self, timestamp: float, event_type: str, packet: Packet):
         """Adds an event to the event list."""
@@ -39,7 +46,7 @@ class SimulationEngine:
         )
         heapq.heappush(self.event_list, ev)
 
-    def run(self):
+    def run(self, report=True):
         """Processes events in time order until sim_duration."""
         first_arr = self.nodes[1].sample_arrival_time(self.sim_time)
         self.packet_id_counter += 1
@@ -52,6 +59,11 @@ class SimulationEngine:
             if ev.timestamp > self.sim_duration:
                 break
 
+            if self.stats_start < self.warmup <= ev.timestamp:
+                self.sim_time = self.warmup
+                self.update_stats()
+                self.reset_stats()
+
             self.sim_time = ev.timestamp
             self.update_stats()
 
@@ -60,12 +72,21 @@ class SimulationEngine:
             elif ev.event_type == "DEPARTURE":
                 self.handle_departure(ev.packet)
 
-        self.print_report()
+        self.sim_time = self.sim_duration
+        self.update_stats()
+
+        if report:
+            self.print_report()
 
 
     def handle_arrival(self, packet: Packet):
         node_id = packet.current_node_id
         node = self.nodes[node_id]
+        if node.num_servers == 0:  # sink
+            node.completed_packets += 1
+            self.e2e_latencies.append(self.sim_time - packet.system_arrival_time)
+            self.completion_times.append(self.sim_time)            
+            return        
 
         if node_id == 1 and self.packet_id_counter < self.max_packets:
             self.packet_id_counter += 1
@@ -138,6 +159,45 @@ class SimulationEngine:
             self.start_next_in_queue(upstream)
             self.release_blocked(upstream)
 
+    def reset_stats(self):
+        """Clears all statistics at the end of warm-up; queues and servers keep their state."""
+        self.stats_start = self.sim_time
+        self.e2e_latencies = []
+        self.completion_times = []
+        for node in self.nodes.values():
+            node.completed_packets = 0
+            node.latencies = []
+            node.queue_wait_times = []
+            node.area_num_in_queue = 0.0
+            node.area_num_in_system = 0.0
+            node.area_busy_servers = 0.0
+            node.area_blocked_servers = 0.0
+            node.transfer_attempts = 0
+            node.blocked_attempts = 0
+            node.blocked_times = []
+
+    def get_results(self):
+        """Returns the metrics of one run as a flat dictionary."""
+        T = self.sim_time - self.stats_start
+        res = {}
+        for node_id, node in self.nodes.items():
+            if node.num_servers == 0:
+                continue
+            res[f"Node {node_id} L"] = node.area_num_in_system / T
+            res[f"Node {node_id} Lq"] = node.area_num_in_queue / T
+            res[f"Node {node_id} W"] = np.mean(node.latencies)
+            res[f"Node {node_id} Wq"] = np.mean(node.queue_wait_times)
+            res[f"Node {node_id} throughput"] = node.completed_packets / T
+            res[f"Node {node_id} utilization"] = node.area_busy_servers / T / node.num_servers
+        res["Node 2 blocked servers"] = self.nodes[2].area_blocked_servers / T
+        node3 = self.nodes[3]
+        res["Node 3 blocking prob"] = node3.blocked_attempts / node3.transfer_attempts
+        lat = np.array(self.e2e_latencies)
+        res["Network throughput"] = len(lat) / T
+        res["Network mean latency"] = lat.mean()
+        res["Network P99 latency"] = np.percentile(lat, 99)
+        return res
+    
     def update_stats(self):
         """Adds the time since the last event to each node's areas."""
 
@@ -159,14 +219,15 @@ class SimulationEngine:
 
     def print_report(self):
         """Prints per-node results."""
+        T = self.sim_time - self.stats_start        
         print("\nSimulation Report:")
         for node_id, node in self.nodes.items():
             avg_queue_waiting_time = np.mean(node.queue_wait_times) if len(node.queue_wait_times)>0 else 0.0 # Wq
             avg_time_in_system = np.mean(node.latencies) if len(node.latencies)>0 else 0.0 # W
-            avg_num_in_queue = node.area_num_in_queue / self.sim_time # Lq
-            avg_num_in_system = node.area_num_in_system / self.sim_time # L
-            throughput = node.completed_packets / self.sim_time # lambda
-            avg_busy_servers = node.area_busy_servers / self.sim_time
+            avg_num_in_queue = node.area_num_in_queue / T # Lq
+            avg_num_in_system = node.area_num_in_system / T # L
+            throughput = node.completed_packets / T # lambda
+            avg_busy_servers = node.area_busy_servers / T
             server_utilization = avg_busy_servers / node.num_servers if node.num_servers > 0 else 0.0
 
             print(f"\nNode {node_id} - {node.name}:")
@@ -178,15 +239,21 @@ class SimulationEngine:
             print(f"  Throughput: {throughput:.4f}")
             print(f"  Average Active Servers: {avg_busy_servers:.4f}")
             print(f"  Server Utilization: {server_utilization:.4f}")
-            avg_blocked = node.area_blocked_servers / self.sim_time
+            avg_blocked = node.area_blocked_servers / T
             print(f"  Average Blocked Servers: {avg_blocked:.4f}")
             if node.capacity != float("inf") and node.transfer_attempts > 0:
                 p_block = node.blocked_attempts / node.transfer_attempts
                 print(f"  Blocking Probability: {p_block:.4f}")
+        lat = np.array(self.e2e_latencies)
+        print("\nNetwork:")
+        print(f"  Completed Packets: {len(lat)}")
+        print(f"  Throughput: {len(lat) / T:.4f}")
+        if len(lat) > 0:
+            print(f"  Mean Latency: {lat.mean():.4f}")
+            print(f"  P99 Latency: {np.percentile(lat, 99):.4f}")            
 
 if __name__ == "__main__":
-    sim_duration = 10000.0  # ms
-    max_packets = None  # None = no limit
-    max_nodes = len(nodes_dict)  # last node to forward to
-    sim_engine = SimulationEngine(nodes_dict, sim_duration = sim_duration, max_packets = max_packets, max_nodes = max_nodes)
+    WARMUP_MS = 1000.0
+    nodes = make_nodes(seed=0, peak_start=WARMUP_MS)
+    sim_engine = SimulationEngine(nodes, sim_duration=WARMUP_MS + 48000.0, warmup=WARMUP_MS)
     sim_engine.run()

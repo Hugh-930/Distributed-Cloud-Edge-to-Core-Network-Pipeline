@@ -99,22 +99,26 @@ class Node1(BaseNode):
         std_ms: float = 1.2,
         rng: Optional[np.random.Generator] = None,
         arrival_rng: Optional[np.random.Generator] = None,
+        low_rate: float = 0.5,       # packets/ms, off-peak
+        peak_rate: float = 0.8,      # packets/ms, top of the peak
+        peak_start: float = 0.0,     # ms, set to warm-up length
+        peak_length: float = 48000.0,
     ):
         super().__init__(node_id=1, name="Node 1: Ingress Edge Router", num_servers=num_servers, rng=rng)
         self.mean_ms = mean_ms
         self.std_ms = std_ms
         self.arrival_rng = arrival_rng if arrival_rng is not None else np.random.default_rng(seed=SEED+1)
 
-        # Convert mean/std to the underlying normal's parameters
+        # Convert mean/std to the normal's parameters
         variance = self.std_ms ** 2
         self.sigma_normal = float(np.sqrt(np.log(1.0 + variance / (self.mean_ms ** 2))))
         self.mu_normal = float(np.log(self.mean_ms) - 0.5 * (self.sigma_normal ** 2))
 
-
-        self.base_arrival_rate = 0.65
-        self.spike_amplitude = 0.15
-        self.period_ms = 24000.0  # 24 s cycle
-        self.lambda_max = self.base_arrival_rate + self.spike_amplitude
+        self.low_rate = low_rate
+        self.peak_rate = peak_rate
+        self.peak_start = peak_start
+        self.peak_length = peak_length
+        self.lambda_max = max(low_rate, peak_rate)
 
     def sample_arrival_time(self, current_time_ms: float) -> float:
         """Next arrival time via thinning (NHPP)."""
@@ -124,13 +128,18 @@ class Node1(BaseNode):
             u1 = self.arrival_rng.uniform(0.0, 1.0)
             t += -np.log(1.0 - u1) / self.lambda_max
 
-            rate = self.base_arrival_rate + self.spike_amplitude * float(
-                np.sin(2.0 * np.pi * t / self.period_ms)
-            )
+            rate = self.arrival_rate(t)
             u2 = self.arrival_rng.uniform(0.0, 1.0)
             if u2 <= (rate / self.lambda_max):
                 return t
-
+            
+    def arrival_rate(self, t: float) -> float:
+        """Half-sine peak: low -> peak -> low over peak_length."""
+        x = (t - self.peak_start) / self.peak_length
+        if 0.0 <= x <= 1.0:
+            return self.low_rate + (self.peak_rate - self.low_rate) * float(np.sin(np.pi * x))
+        return self.low_rate
+    
     def sample_service_time(self) -> float:
         service_time = self.rng.lognormal(mean=self.mu_normal, sigma=self.sigma_normal)
         return float(service_time)
