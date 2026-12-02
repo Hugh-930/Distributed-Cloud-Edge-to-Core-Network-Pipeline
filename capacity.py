@@ -45,7 +45,7 @@ def print_comparison(p99):
         d = x - p99[PROPOSED]
         mean, hw = confidence_interval(d, level)
         t, p = stats.ttest_rel(x, p99[PROPOSED])
-        print(f"{name:32s} D = {mean:8.2f}   95% CI [{mean - hw:.2f}, {mean + hw:.2f}]   t = {t:6.2f}   p = {p:.4f}")
+        print(f"{name:32s} D = {mean:8.2f}   CI [{mean - hw:.2f}, {mean + hw:.2f}]   t = {t:6.2f}   p = {p:.4f}")
 
 
 if __name__ == "__main__":
