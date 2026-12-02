@@ -64,7 +64,16 @@ Run each script from the project folder. Every script is reproducible: fixed see
 
 ## Contributions
 
-| Member | Implemented |
-| --- | --- |
-| **[Teammate's name]** (Hugh-930) | Original simulation engine: event list, arrival and departure handling, time-weighted statistics and per-node report; `Node1`–`Node8` classes with their service-time distributions and routing; NHPP arrivals by thinning |
-| **[Your name]** (AtaSanoubar) | Node 3 finite buffer with blocking of Node 2 and blocking statistics; sink with end-to-end latency and network throughput; peak-hour arrival function; `make_nodes()` with independent random streams; Welch warm-up (`welch.py`); warm-up reset and 8 replications with 95% CIs (`replications.py`); Little's Law check (`littles_law.py`); capacity planning with CRN and paired t-tests (`capacity.py`); sensitivity analysis (`sensitivity.py`); README and requirements |
+**Hugh Anderson** (Hugh-930)
+- Simulation engine: event list, event loop, arrival/departure handling, routing
+- All eight nodes and their service-time generators
+- NSPP arrivals by thinning
+- Time-weighted statistics and per-node report
+
+**Ata Sanoubar** (AtaSanoubar)
+- Node 3 blocking of Node 2
+- Sink, end-to-end latency and network throughput
+- Peak-hour arrival function
+- Welch warm-up and 8 replications with 95% CIs
+- Little's Law check
+- Capacity planning (CRN, paired t-tests, Bonferroni) and sensitivity analysis
