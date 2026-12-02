@@ -1,75 +1,70 @@
 # Distributed Cloud Edge-to-Core Network Pipeline
 
-A Python discrete-event simulation of an eight-node packet-processing pipeline. The default run simulates 10 seconds and prints a per-node report to the terminal.
+A discrete-event simulation (DES) in Python of an eight-node edge-to-cloud packet-processing network, built from scratch for CSC 546 (Project Option B). It models time-varying peak-hour traffic, finite-buffer blocking at the load balancer, warm-up removal, independent replications with 95% confidence intervals, and a capacity-planning study using common random numbers and paired t-tests.
 
-## Run
+## Setup
 
-Use Python 3 with pip. NumPy is the only third-party dependency. Run the following from a terminal:
+Requires Python 3.10 or newer.
 
 ```sh
 git clone https://github.com/Hugh-930/Distributed-Cloud-Edge-to-Core-Network-Pipeline.git
 cd Distributed-Cloud-Edge-to-Core-Network-Pipeline
-python -m pip install numpy
-python project_engine.py
+pip install -r requirements.txt
 ```
 
-Use `python3` in both commands if that is how your system exposes Python 3.
+Use `python3` instead of `python` if that is how your system runs Python 3.
+
+## How to run
+
+Run each script from the project folder. Every script is reproducible: fixed seeds give the same numbers on every run.
+
+| Command | What it produces | Time |
+| --- | --- | --- |
+| `python project_engine.py` | One replication (1 s warm-up + 48 s peak hour) with a per-node report and network latency | ~3 s |
+| `python welch.py` | Welch's method plot for choosing the warm-up period (saved as `welch.png`) | ~1 min |
+| `python replications.py` | Part 2 results: 8 replications, mean, SD and 95% CI for every metric (also saved as `replications.csv`) | ~25 s |
+| `python littles_law.py` | Little's Law check (L vs. λW) for Nodes 1–7, plus Node 2 under forced blocking | ~45 s |
+| `python capacity.py` | Part 3: P99 latency of the proposed 2-core upgrade vs. three alternatives, with paired t-tests | ~2 min |
+| `python sensitivity.py` | Repeats the key results and the capacity comparison at peak rates 0.7, 0.8 and 0.9 packets/ms | ~7 min |
 
 ## Files
 
-| File | What it does |
+| File | Contents |
 | --- | --- |
-| [`project_engine.py`](project_engine.py) | Entry point. Instantiates the eight nodes and runs the simulation. `SimulationEngine` uses a min-heap to process events in timestamp order, starts service or queues arriving packets, routes packets after service, and prints queue and server statistics. |
-| [`nodes.py`](nodes.py) | Defines the `Packet` and `Event` records, shared FIFO queue and server state in `BaseNode`, and the arrival, service-time, and routing rules for `Node1` through `Node8`. |
-| `__pycache__/nodes.cpython-311.pyc` | Generated CPython 3.11 bytecode for `nodes.py`. Python can regenerate this cache from source. |
+| `nodes.py` | `Packet` and `Event` records, `BaseNode` (queue, servers, blocking state, statistics) and `Node1`–`Node8` with their arrival, service-time and routing rules |
+| `project_engine.py` | `SimulationEngine` (event list, arrivals, departures, blocking and release, warm-up reset, statistics, reports) and `make_nodes()` |
+| `welch.py` | Warm-up determination with Welch's method |
+| `replications.py` | `run_replication()`, `confidence_interval()` and the Part 2 results table |
+| `littles_law.py` | Little's Law verification |
+| `capacity.py` | Capacity-planning designs, common random numbers and paired t-tests |
+| `sensitivity.py` | Sensitivity analysis over the peak arrival rate |
+| `welch.png`, `replications.csv` | Saved outputs used in the report |
 
-## Node routing
+## Network model
 
-| Node | Role | Workers | Next node |
-| --- | --- | ---: | --- |
-| 1 | Ingress edge router. Generates arrivals with a time-varying Poisson rate. | 3 | 2 |
-| 2 | Deep packet inspection and firewall | 2 | 3 for clean packets (90%), 6 for suspect packets (10%) |
-| 3 | Central load balancer | 4 | 4 (60%) or 5 (40%) |
-| 4 | Cluster A (CPU) | 5 | 7 |
-| 5 | Cluster B (GPU) | 3 | 7 |
-| 6 | Security quarantine and threat analysis | 1 | 7 |
-| 7 | Database ingestion | 3 | 8 |
-| 8 | Sink | 0 | Terminal |
+| Node | Role | Servers | Service time (ms) | Next node |
+| --- | --- | ---: | --- | --- |
+| 1 | Ingress edge router | 3 | Log-normal (mean 4.0, SD 1.2) | 2 |
+| 2 | Deep packet inspection and firewall | 2 | Exponential (rate 0.5 per ms) | 3 (90%) or 6 (10%) |
+| 3 | Central load balancer, buffer K = 15 | 4 | Triangular (1, 2, 4) | 4 (60%) or 5 (40%) |
+| 4 | Compute cluster A (CPU) | 5 | Weibull (shape 1.5, scale 6) | 7 |
+| 5 | Compute cluster B (GPU) | 3 | Erlang (k = 3, mean 8) | 7 |
+| 6 | Security quarantine | 1 | Gamma (shape 2, scale 5) | 7 |
+| 7 | Database ingestion | 4 | Uniform (2, 5) | 8 |
+| 8 | Sink: records end-to-end latency | – | – | – |
 
-## Change a run
+## Modelling choices
 
-Edit the settings in the `if __name__ == "__main__":` block at the bottom of [`project_engine.py`](project_engine.py).
+- **Arrivals (NSPP).** Node 1 arrivals follow a non-stationary Poisson process with rate function λ(t), generated by thinning (acceptance-rejection). The 48 s measurement window is a compressed peak hour, as the professor clarified: λ(t) rises from 0.5 to 0.8 packets/ms and back along a half-sine curve, and stays at 0.5 before and after.
+- **Blocking.** Node 3 has finite capacity N = 15. When it is full, a Node 2 server that finishes a packet bound for Node 3 keeps holding it (manufacturing blocking) until space opens; blocked packets are released in FIFO order. Only Node 2 is blocked, as the professor clarified. Node 3's blocking probability is the fraction of transfers that find it full.
+- **Initialization bias.** The warm-up period is chosen with Welch's method (cutoff based on multiple replications): 20 replications × 20 s at the off-peak rate, 100 ms bins, moving-average window w = 5. The curve reaches steady state after about 0.7 s, so a warm-up of 1 s is deleted. At that point all statistics are reset while queues and servers keep their state.
+- **Replication method.** 8 independent replications (seeds 100–107), each 1 s warm-up + 48 s measured. Across-replication data give the point estimates and t-based 95% confidence intervals. P99 latency is computed within each replication, then averaged across replications with a t confidence interval.
+- **Little's Law.** L = λw is checked for every node, since it holds for any subsystem. Blocked packets count in Node 2's L and blocked time in its w.
+- **Comparing designs.** All designs are run with common random numbers (the same seeds, with a separate random stream for each source of randomness). Each alternative is compared with the proposed design using paired differences D_r (s.e. = S_D/√R, v = R − 1). The Bonferroni approach (3 comparisons, each at 98.33%) keeps the overall confidence at 95%.
 
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `sim_duration` | `10000.0` | Stops processing events after this many simulated milliseconds. Packets still in flight at the cutoff remain unfinished. |
-| `max_packets` | `None` | Set a positive integer to cap the number of external arrivals scheduled at Node 1. |
-| `max_nodes` | `len(nodes_dict)` (8) | Sets the node-ID cutoff for forwarding packets. Keep the default for the full pipeline. |
+## Contributions
 
-To change worker counts, service parameters, or routing probabilities, pass constructor arguments in `nodes_dict` near the top of `project_engine.py`. Change `SEED` in [`nodes.py`](nodes.py) to use a different random seed.
-
-## Read the report
-
-The terminal report shows completed packets, average queue wait and time spent **at each node** (in milliseconds), average queue and system occupancy, throughput (packets per millisecond), average active workers, and utilization (a fraction from 0 to 1). The time-weighted metrics and throughput use the last processed event time as the observation window.
-
-- **Node 3 capacity.** The code sets capacity to 15 packets, counting both queued packets and packets in service. The upstream blocking handler is a stub, so the engine can admit more than 15.
-- **Node 8 completions.** The sink has zero workers and queues incoming packets, so its completion count stays at zero. Use Node 7’s completed-packet count for the number of packets delivered to the sink. The report has no end-to-end latency metric.
-
-
-## what's currently missing in the code
-| Requirement | Current code | What’s missing or needs fixing |
-|---|---|---|
-| **Node 3 finite capacity and backpressure** | Capacity is set to 15, but `update_blocked_servers()` contains `pass`. Arrivals are admitted even when full. | Hold completed packets at upstream workers when Node 3 is full, keep those workers blocked, and release them when space becomes available. Track blocking statistics. |
-| **Node 7 has four workers** | `Node7.__init__()` defaults to **3**, despite its docstring saying 4. | Set the default to **4**. |
-| **Node 8 acknowledges departures** | Its zero servers cause every arriving packet to enter its queue permanently. | Handle sink arrivals as completed network departures and record their completion times. |
-| **Warm-up determination** | Statistics start at time zero. | Implement an algorithm such as Welch’s method, choose a warm-up duration, and reset measurement accumulators afterward while preserving network state. |
-| **8 independent replications** | One simulation runs with fixed seeds. | Create fresh nodes and independent random streams for each of eight runs. Reusing the global `nodes_dict` retains state. |
-| **48 seconds measured after warm-up** | Default duration is 10,000 ms. | Run each replication for the chosen warm-up plus **48,000 ms**, collecting results over the measurement interval. |
-| **Network throughput** | Only per-node departure rates are printed. | Count completed network departures during the measurement interval and divide by its duration. |
-| **Mean and 99th-percentile end-to-end latency** | `system_arrival_time` exists, but only per-node latency is recorded. | At the sink, calculate `completion_time - system_arrival_time`, then compute the mean and 99th percentile. |
-| **95% confidence intervals** | Reports contain single-run averages. | Aggregate replication-level estimates and calculate confidence intervals for the required metrics. |
-| **Utilization and Node 3 congestion** | Per-node utilization and average queue lengths are already calculated. | Measure them after warm-up, add confidence intervals, and report Node 3’s backpressure/blocking probability. |
-| **Little’s Law verification** | The code calculates quantities corresponding to \(L\), \(\lambda\), and \(W\), but never compares them. | Check \(L \approx \lambda W\) for Nodes 1–7, with consistent measurement boundaries and blocking time accounted for. |
-| **Bottleneck analysis** | No analysis workflow exists. | Compare utilization, delays, and upstream blocking to identify bottlenecks. |
-| **Two-core upgrade experiments** | Worker counts can be changed manually. | Evaluate a proposed allocation of two additional workers against **three alternative allocations**, using 99th-percentile end-to-end latency as the objective. |
-| **CRN and paired t-tests** | Separate RNGs exist for some processes, but there is no scenario-comparison runner. | Match random streams across designs within each replication, keep replications independent, and perform paired t-tests against the proposed allocation. |
+| Member | Implemented |
+| --- | --- |
+| **[Teammate's name]** (Hugh-930) | Original simulation engine: event list, arrival and departure handling, time-weighted statistics and per-node report; `Node1`–`Node8` classes with their service-time distributions and routing; NHPP arrivals by thinning |
+| **[Your name]** (AtaSanoubar) | Node 3 finite buffer with blocking of Node 2 and blocking statistics; sink with end-to-end latency and network throughput; peak-hour arrival function; `make_nodes()` with independent random streams; Welch warm-up (`welch.py`); warm-up reset and 8 replications with 95% CIs (`replications.py`); Little's Law check (`littles_law.py`); capacity planning with CRN and paired t-tests (`capacity.py`); sensitivity analysis (`sensitivity.py`); README and requirements |

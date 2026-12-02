@@ -11,7 +11,8 @@ DESIGNS = {
     "Alt C: +1 Node 2, +1 Node 3": {2: 1, 3: 1},
 }
 PROPOSED = "Proposed: +1 Node 1, +1 Node 6"
-
+N_COMPARISONS = 3
+ALPHA_E = 0.05
 
 def run_design(extra, seed, **node1_args):
     nodes = make_nodes(seed, peak_start=WARMUP_MS, **node1_args)
@@ -34,12 +35,15 @@ def print_comparison(p99):
         mean, hw = confidence_interval(x)
         print(f"{name:32s} {mean:9.2f}   [{mean - hw:.2f}, {mean + hw:.2f}]")
 
-    print(f"\nPaired t-tests: alternative - proposed (positive = proposed is better)\n")
+    level = 1 - ALPHA_E / N_COMPARISONS
+    print(f"\nPaired t-tests with CRN: D = alternative - proposed (positive = proposed is better)")
+    print(f"Bonferroni: {N_COMPARISONS} comparisons, each CI at {100 * level:.2f}% for 95% overall\n")
+    
     for name, x in p99.items():
         if name in (PROPOSED, "Baseline (no upgrade)"):
             continue
         d = x - p99[PROPOSED]
-        mean, hw = confidence_interval(d)
+        mean, hw = confidence_interval(d, level)
         t, p = stats.ttest_rel(x, p99[PROPOSED])
         print(f"{name:32s} D = {mean:8.2f}   95% CI [{mean - hw:.2f}, {mean + hw:.2f}]   t = {t:6.2f}   p = {p:.4f}")
 
