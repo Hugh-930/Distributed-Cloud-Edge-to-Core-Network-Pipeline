@@ -2,6 +2,7 @@ import numpy as np
 from scipy import stats
 from project_engine import SimulationEngine, make_nodes
 from replications import confidence_interval, N_REPS, FIRST_SEED, WARMUP_MS, RUN_MS
+import csv
 
 DESIGNS = {
     "Baseline (no upgrade)": {},
@@ -47,7 +48,27 @@ def print_comparison(p99):
         t, p = stats.ttest_rel(x, p99[PROPOSED])
         print(f"{name:32s} D = {mean:8.2f}   CI [{mean - hw:.2f}, {mean + hw:.2f}]   t = {t:6.2f}   p = {p:.4f}")
 
+def save_runs(p99, filename, extra=None):
+    """Saves each run's values, plus D = alternative - proposed, to a CSV file."""
+    rows = []
+    for name, x in (extra or {}).items():
+        rows.append([name] + list(x) + [np.mean(x), np.std(x, ddof=1)])
+    for name, x in p99.items():
+        rows.append([f"P99: {name}"] + list(x) + [x.mean(), x.std(ddof=1)])
+    for name, x in p99.items():
+        if name in (PROPOSED, "Baseline (no upgrade)"):
+            continue
+        d = x - p99[PROPOSED]
+        rows.append([f"D: {name}"] + list(d) + [d.mean(), d.std(ddof=1)])
+
+    header = ["Metric"] + [f"Run {i + 1}" for i in range(N_REPS)] + ["Mean", "SD"]
+    with open(filename, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(rows)
 
 if __name__ == "__main__":
     print(f"P99 end-to-end latency, {N_REPS} replications with common random numbers\n")
-    print_comparison(compare_designs())
+    p99 = compare_designs()
+    print_comparison(p99)
+    save_runs(p99, "capacity_runs.csv")
