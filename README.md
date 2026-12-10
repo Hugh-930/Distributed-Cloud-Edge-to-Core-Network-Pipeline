@@ -26,6 +26,7 @@ Run each script from the project folder. Every script is reproducible: fixed see
 | `python littles_law.py` | Little's Law check (L vs. λW) for Nodes 1–7, plus Node 2 under forced blocking | ~45 s |
 | `python capacity.py` | Part 3: P99 latency of the proposed 2-core upgrade vs. three alternatives, with paired t-tests | ~2 min |
 | `python sensitivity.py` | Repeats the key results and the capacity comparison at peak rates 0.7, 0.8 and 0.9 packets/ms | ~7 min |
+| `python within_replication.py` | Saves the latency of every packet in the 8 baseline runs (`within_replication_latencies.csv`) | ~30 s |
 
 ## Files
 
@@ -38,7 +39,10 @@ Run each script from the project folder. Every script is reproducible: fixed see
 | `littles_law.py` | Little's Law verification |
 | `capacity.py` | Capacity-planning designs, common random numbers and paired t-tests |
 | `sensitivity.py` | Sensitivity analysis over the peak arrival rate |
-| `welch.png`, `replications.csv` | Saved outputs used in the report |
+| `within_replication.py` | Saves the within-replication data |
+| `within_replication_latencies.csv` | Within-replication data: latency of every packet in the 8 baseline runs |
+| `replications.csv`, `capacity_runs.csv`, `sensitivity_runs_*.csv` | Across-replication data: per-run values, means, SDs and CIs |
+| `welch.png` | Warm-up plot used in the report |
 
 ## Network model
 
